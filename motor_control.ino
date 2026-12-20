@@ -141,13 +141,11 @@ void setJoystick(long x, long y) {
   x = constrain(x, -100, 100) * SPEED_MAX / 100;
   y = constrain(y, -100, 100) * SPEED_MAX / 100;
 
-  long spd = abs(y);
-  targetL = constrain(spd + x, -SPEED_MAX, SPEED_MAX);
-  targetR = constrain(spd - x, -SPEED_MAX, SPEED_MAX);
-  if (y < 0) {  // 후진
-    targetL = -targetL;
-    targetR = -targetR;
-  }
+  // 후진은 꺾는 방향이 반대. 옆에서 뒤로 갈수록 조금씩 바꿔 갑자기 뒤집히지 않게 함
+  if (y < 0 && x != 0) x -= 2 * x * min(abs(y), abs(x)) / abs(x);
+
+  targetL = constrain(y + x, -SPEED_MAX, SPEED_MAX);
+  targetR = constrain(y - x, -SPEED_MAX, SPEED_MAX);
   joystickMode = true;
 }
 
