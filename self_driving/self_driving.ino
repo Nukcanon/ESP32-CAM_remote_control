@@ -14,6 +14,7 @@
 // 렌즈를 가렸는지 판단하는 기준 (0~255). 시리얼 모니터의 밝기와 무늬 값을 보고 바꿈
 #define COVER_BRIGHT 70
 #define COVER_PATTERN 40
+#define START_COVER_MS 1000 // 출발하려면 이 시간(ms)보다 오래 가려야 함 (손이 스쳐도 출발하지 않게)
 
 #define LED_PIN 33 // 보드 뒷면의 빨간 LED (LOW일 때 켜짐)
 
@@ -26,6 +27,9 @@ const char *names[] = {"직진", "오른쪽", "왼쪽", "정지"};
 bool ready = false;   // 카메라와 모델이 준비됨
 bool driving = false; // 주행 중
 int coverCount = 0;   // 렌즈를 가린 채 지나간 사진 수
+unsigned long coverStart = 0; // 렌즈를 가리기 시작한 시각
+bool startReady = false; // 오래 가려서 손을 떼면 출발함
+bool stopHeld = false;   // 멈춘 뒤에는 손을 떼도 출발하지 않음
 unsigned long startTime = 0; // 출발할 시각
 
 void setup() {
@@ -43,7 +47,7 @@ void setup() {
   if (!modelOk) Serial.println("모델이 없습니다. 스튜디오에서 모델과 함께 업로드하세요.");
   if (!cameraOk) Serial.println("카메라를 켤 수 없습니다. 카메라 연결을 확인하세요.");
   if (ready) {
-    Serial.println("손으로 렌즈를 가렸다 떼면 1초 뒤 출발, 다시 가리면 정지합니다.");
+    Serial.println("손으로 렌즈를 1초 넘게 가렸다 떼면 1초 뒤 출발, 달릴 때 가리면 정지합니다.");
     Serial.println("시리얼 모니터 명령: go (출발), stop (정지)");
   }
 }
@@ -90,17 +94,22 @@ bool isCovered(const uint8_t *photo) {
 
 void checkCover(const uint8_t *photo) {
   if (isCovered(photo)) {
-    if (++coverCount == 5) {
-      Serial.println(driving || startTime ? "정지" : "손을 떼면 출발합니다.");
-    }
-    if (coverCount >= 5 && (driving || startTime)) {
+    if (coverCount++ == 0) coverStart = millis();
+    if (coverCount >= 5 && (driving || startTime)) { // 달리는 중에는 바로 멈춤
       driving = false;
       startTime = 0;
-      coverCount = 1000; // 손을 떼도 출발하지 않음
+      stopHeld = true;
+      Serial.println("정지");
+    }
+    if (!stopHeld && !startReady && millis() - coverStart > START_COVER_MS) {
+      startReady = true;
+      Serial.println("손을 떼면 출발합니다.");
     }
   } else {
-    if (coverCount >= 5 && coverCount < 1000) startTime = millis() + 1000;
+    if (startReady) startTime = millis() + 1000;
     coverCount = 0;
+    startReady = false;
+    stopHeld = false;
   }
   if (startTime && millis() > startTime) {
     startTime = 0;
@@ -161,8 +170,8 @@ void loop() {
 
   Serial1.println(driving ? commands[best] : 'S');
 
-  // 주행 중에는 계속 켜짐, 출발 직전에는 깜빡임
-  digitalWrite(LED_PIN, startTime ? millis() / 100 % 2 : !driving);
+  // 주행 중에는 계속 켜짐, 손을 떼면 출발할 때와 출발 직전에는 깜빡임
+  digitalWrite(LED_PIN, startReady || startTime ? millis() / 100 % 2 : !driving);
 
   if (millis() - lastPrint > 500) {
     lastPrint = millis();
