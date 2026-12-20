@@ -10,12 +10,26 @@ const int SPEED_MAX = 1023;
 // rc_car_by_serial.ino에 선언된 전역 변수를 가져옴
 extern int motorBalance;
 
+// 보드 패키지 3.x는 채널 대신 핀 번호로 출력
+void writeMotor(int i, long duty) {
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  ledcWrite(dcMotors[i], duty);
+#else
+  ledcWrite(mot_channels[i], duty);
+#endif
+}
+
 void initMotor() {  
   for(int i=0; i < 4; i++) {
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+    // 보드 패키지 3.x: 채널과 핀을 한 번에 설정
+    ledcAttachChannel(dcMotors[i], mot_freq, mot_res, mot_channels[i]);
+#else
     // 1. 채널 설정
     ledcSetup(mot_channels[i], mot_freq, mot_res);
     // 2. 핀과 채널 연결
     ledcAttachPin(dcMotors[i], mot_channels[i]);
+#endif
   }
 }
 
@@ -48,12 +62,12 @@ void goForward(long spd) {
   spdL += SPEED_MIN; if(spdL > SPEED_MAX) spdL = SPEED_MAX;
 
   // 오른쪽 바퀴 (채널 0, 1)
-  ledcWrite(mot_channels[0], SPEED_MAX);       
-  ledcWrite(mot_channels[1], SPEED_MAX - spdR);
+  writeMotor(0, SPEED_MAX);       
+  writeMotor(1, SPEED_MAX - spdR);
   
   // 왼쪽 바퀴 (채널 2, 3)
-  ledcWrite(mot_channels[2], SPEED_MAX);       
-  ledcWrite(mot_channels[3], SPEED_MAX - spdL);
+  writeMotor(2, SPEED_MAX);       
+  writeMotor(3, SPEED_MAX - spdL);
 }
 
 void goBackward(long spd) {
@@ -68,17 +82,17 @@ void goBackward(long spd) {
   spdL += SPEED_MIN; if(spdL > SPEED_MAX) spdL = SPEED_MAX;
 
   // 오른쪽 바퀴 후진
-  ledcWrite(mot_channels[0], SPEED_MAX - spdR);
-  ledcWrite(mot_channels[1], SPEED_MAX);
+  writeMotor(0, SPEED_MAX - spdR);
+  writeMotor(1, SPEED_MAX);
   
   // 왼쪽 바퀴 후진
-  ledcWrite(mot_channels[2], SPEED_MAX - spdL);
-  ledcWrite(mot_channels[3], SPEED_MAX);
+  writeMotor(2, SPEED_MAX - spdL);
+  writeMotor(3, SPEED_MAX);
 }
 
 void stopMotor() { 
   for(int i=0; i < 4; i++) {
-    ledcWrite(mot_channels[i], 0);
+    writeMotor(i, 0);
   }
 }
 
@@ -89,12 +103,12 @@ void turnLeft(long spd) {
   if(spd > SPEED_MAX) spd = SPEED_MAX;
 
   // 오른쪽 전진
-  ledcWrite(mot_channels[0], SPEED_MAX);
-  ledcWrite(mot_channels[1], SPEED_MAX - spd);
+  writeMotor(0, SPEED_MAX);
+  writeMotor(1, SPEED_MAX - spd);
 
   // 왼쪽 후진 (제자리 회전)
-  ledcWrite(mot_channels[2], SPEED_MAX - spd); 
-  ledcWrite(mot_channels[3], SPEED_MAX);
+  writeMotor(2, SPEED_MAX - spd); 
+  writeMotor(3, SPEED_MAX);
 }
 
 void turnRight(long spd) {
@@ -103,11 +117,65 @@ void turnRight(long spd) {
   if(spd > SPEED_MAX) spd = SPEED_MAX;
 
   // 오른쪽 후진
-  ledcWrite(mot_channels[0], SPEED_MAX - spd);
-  ledcWrite(mot_channels[1], SPEED_MAX);
+  writeMotor(0, SPEED_MAX - spd);
+  writeMotor(1, SPEED_MAX);
 
   // 왼쪽 전진
-  ledcWrite(mot_channels[2], SPEED_MAX);
-  ledcWrite(mot_channels[3], SPEED_MAX - spd);
+  writeMotor(2, SPEED_MAX);
+  writeMotor(3, SPEED_MAX - spd);
+}
 
+// ---------------------------------------------------------
+// 조이스틱 주행: 좌우 바퀴 속도를 따로 조절
+// ---------------------------------------------------------
+int accelStep = 100;              // 20ms마다 바뀌는 속도 (클수록 빠르게 반응)
+const int ACCEL_INTERVAL = 20;
+
+long targetL = 0, targetR = 0;    // 목표 속도 (-1023 ~ 1023, 음수는 후진)
+long currentL = 0, currentR = 0;  // 지금 속도
+bool joystickMode = false;
+unsigned long lastAccelTime = 0;
+
+// 조이스틱 값(-100 ~ 100)으로 좌우 바퀴의 목표 속도 계산
+void setJoystick(long x, long y) {
+  x = constrain(x, -100, 100) * SPEED_MAX / 100;
+  y = constrain(y, -100, 100) * SPEED_MAX / 100;
+
+  long spd = abs(y);
+  targetL = constrain(spd + x, -SPEED_MAX, SPEED_MAX);
+  targetR = constrain(spd - x, -SPEED_MAX, SPEED_MAX);
+  if (y < 0) {  // 후진
+    targetL = -targetL;
+    targetR = -targetR;
+  }
+  joystickMode = true;
+}
+
+// 바퀴 하나를 spd 속도로 회전 (pin1: 전진 핀, pin2: 후진 핀)
+void driveWheel(int pin1, int pin2, long spd, bool isRight) {
+  long pwm = applyBalance(abs(spd), isRight);
+  if (pwm > 0) pwm = SPEED_MIN + pwm * (SPEED_MAX - SPEED_MIN) / SPEED_MAX;
+  writeMotor(pin1, spd < 0 ? SPEED_MAX - pwm : SPEED_MAX);
+  writeMotor(pin2, spd < 0 ? SPEED_MAX : SPEED_MAX - pwm);
+}
+
+// 목표 속도까지 조금씩 가속, 감속
+long approach(long current, long target) {
+  if (current < target) return min(current + accelStep, target);
+  return max(current - accelStep, target);
+}
+
+void updateJoystick() {
+  if (!joystickMode || millis() - lastAccelTime < ACCEL_INTERVAL) return;
+  lastAccelTime = millis();
+
+  currentL = approach(currentL, targetL);
+  currentR = approach(currentR, targetR);
+  driveWheel(0, 1, currentR, true);
+  driveWheel(2, 3, currentL, false);
+}
+
+void resetJoystick() {
+  joystickMode = false;
+  targetL = targetR = currentL = currentR = 0;
 }

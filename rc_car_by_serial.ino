@@ -11,6 +11,10 @@ void goBackward(long spd);
 void turnRight(long spd);
 void turnLeft(long spd);
 void stopMotor();
+void setJoystick(long x, long y);
+void updateJoystick();
+void resetJoystick();
+extern int accelStep;
 
 Preferences prefs;
 
@@ -24,6 +28,7 @@ int motorBalance = 0;
 void setup() {
   Serial.begin(115200);
   Serial1.begin(9600, SERIAL_8N1, RX_PIN, TX_PIN);
+  Serial1.setTimeout(50); // 명령이 중간에 끊겨도 오래 기다리지 않음
 
   prefs.begin("car_config", false);
 
@@ -32,6 +37,8 @@ void setup() {
   speedLeft = prefs.getLong("left", 1023);
   speedRight = prefs.getLong("right", 1023);
   motorBalance = prefs.getInt("bal", 0);
+  accelStep = prefs.getInt("acc", 100);
+  if (accelStep < 10 || accelStep > 1023) accelStep = 100;
 
   initMotor();
   
@@ -51,10 +58,11 @@ void setup() {
   Serial.println(" l300 또는 l 300 : 좌회전 속도 설정");
   Serial.println(" r300 또는 r 300 : 우회전 속도 설정");
   Serial.println(" bal10 또는 bal 10 : 밸런스 조절 (-50 ~ 50 %)");
+  Serial.println(" acc100 또는 acc 100 : 조이스틱 주행의 가속 정도 (10 ~ 1023, 클수록 빠르게 반응)");
   Serial.println(" show            : 현재 설정값 확인");
   Serial.println(" reset           : 설정 초기화 (최대 속도, 밸런스 0)");
   Serial.println("===================================================");
-  Serial.printf(" [불러온 설정]\n F:%ld, B:%ld, L:%ld, R:%ld, Bal:%d%%\n", speedFwd, speedBwd, speedLeft, speedRight, motorBalance);
+  Serial.printf(" [불러온 설정]\n F:%ld, B:%ld, L:%ld, R:%ld, Bal:%d%%, Acc:%d\n", speedFwd, speedBwd, speedLeft, speedRight, motorBalance, accelStep);
   Serial.println("Motor Ready (Waiting for commands...)");
 }
 
@@ -71,18 +79,31 @@ void loop() {
       if (motorBalance > 0) balDir = "Right Faster";
       if (motorBalance < 0) balDir = "Left Faster";
 
-      Serial.printf("[Current Settings]\n Fwd:%ld, Bwd:%ld, Left:%ld, Right:%ld\n Balance:%d%% (%s)\n", 
-                    speedFwd, speedBwd, speedLeft, speedRight, motorBalance, balDir.c_str());
+      Serial.printf("[Current Settings]\n Fwd:%ld, Bwd:%ld, Left:%ld, Right:%ld\n Balance:%d%% (%s), Accel:%d\n", 
+                    speedFwd, speedBwd, speedLeft, speedRight, motorBalance, balDir.c_str(), accelStep);
       Serial.println("All settings are saved in Flash memory.");
     }
     else if (lowerInput == "reset") {
-       speedFwd = 1023; speedBwd = 1023; speedLeft = 1023; speedRight = 1023; motorBalance = 0;
+       speedFwd = 1023; speedBwd = 1023; speedLeft = 1023; speedRight = 1023; motorBalance = 0; accelStep = 100;
+       prefs.putInt("acc", accelStep);
        prefs.putLong("fwd", speedFwd);
        prefs.putLong("bwd", speedBwd);
        prefs.putLong("left", speedLeft);
        prefs.putLong("right", speedRight);
        prefs.putInt("bal", motorBalance);
        Serial.println("Settings reset to default.");
+    }
+    else if (lowerInput.startsWith("acc")) {
+      String valStr = lowerInput.substring(3);
+      valStr.trim();
+
+      int val = valStr.toInt();
+      if (val > 1023) val = 1023;
+      if (val < 10) val = 10;
+
+      accelStep = val;
+      prefs.putInt("acc", accelStep);
+      Serial.println("Set Acceleration: " + String(accelStep) + " (Saved)");
     }
     else if (lowerInput.startsWith("bal")) {
       String valStr = lowerInput.substring(3); 
@@ -144,6 +165,11 @@ void loop() {
       char cmd = input.charAt(0); 
       int targetSpeed = -1;
 
+      // 조이스틱 명령: 방향,속도,좌우,앞뒤 (예: F,600,-20,80)
+      int xIndex = input.indexOf(',', input.indexOf(',') + 1);
+      int yIndex = input.indexOf(',', xIndex + 1);
+      bool isJoystick = input.indexOf(',') != -1 && xIndex != -1 && yIndex != -1;
+
       int commaIndex = input.indexOf(',');
       if (commaIndex != -1) {
         String speedStr = input.substring(commaIndex + 1);
@@ -155,6 +181,13 @@ void loop() {
         Serial.print(" | Speed: "); Serial.println(targetSpeed);
       } else {
         Serial.println(" | Default Speed");
+      }
+
+      if (isJoystick) {
+        setJoystick(input.substring(xIndex + 1, yIndex).toInt(), input.substring(yIndex + 1).toInt());
+        cmd = 0;
+      } else {
+        resetJoystick();
       }
 
       switch (cmd) {
@@ -178,8 +211,10 @@ void loop() {
   }
   
   if (millis() - lastCmdTime > 500) {
+    resetJoystick();
     stopMotor();
   }
+  updateJoystick();
   
   delay(10); 
 }
