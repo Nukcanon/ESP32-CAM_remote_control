@@ -36,8 +36,8 @@ public:
         config.pin_pwdn = PWDN_GPIO_NUM;
         config.pin_reset = RESET_GPIO_NUM;
         
-        // [안정화 1] 클럭 속도 20MHz (20MHz는 불안정할 수 있음)
-        config.xclk_freq_hz = 20000000; 
+        // [안정화 1] 클럭 속도 8MHz (20MHz는 와이파이를 방해해 영상이 끊김)
+        config.xclk_freq_hz = 8000000; 
         
         config.pixel_format = _pixelFormat = pixelFormat;
         config.frame_size = frameSize;

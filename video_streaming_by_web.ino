@@ -1,6 +1,8 @@
 #include "esp_camera.h"
 #include <WiFi.h>
+#include <WiFiUdp.h>
 #include "esp_http_server.h"
+#include <lwip/sockets.h>
 #include <Preferences.h>
 #include "soc/soc.h"           
 #include "soc/rtc_cntl_reg.h"  
@@ -117,8 +119,13 @@ const char PROGMEM INDEX_HTML[] = R"rawliteral(
       move('stop'); // 정지 명령 전송
     }
 
+    var sending = false; // 앞 명령이 아직 가는 중이면 밀리지 않게 건너뜀
     function move(action) {
+      if (sending && action != 'stop') return;
       var xhr = new XMLHttpRequest();
+      sending = true;
+      xhr.onloadend = function(){ sending = false; };
+      xhr.timeout = 1000;
       xhr.open("GET", "/action?go=" + action, true);
       xhr.send();
     }
@@ -141,8 +148,13 @@ static esp_err_t stream_handler(httpd_req_t *req) {
   static const char* _STREAM_BOUNDARY = "\r\n--123456789000000000000987654321\r\n";
   static const char* _STREAM_PART = "Content-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n";
 
+  // 작은 조각도 기다리지 않고 바로 보냄
+  int noDelay = 1;
+  setsockopt(httpd_req_to_sockfd(req), IPPROTO_TCP, TCP_NODELAY, &noDelay, sizeof(noDelay));
+
   res = httpd_resp_set_type(req, _STREAM_CONTENT_TYPE);
   if (res != ESP_OK) return res;
+  httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
 
   while (true) {
     fb = esp_camera_fb_get();
@@ -188,6 +200,9 @@ static esp_err_t cmd_handler(httpd_req_t *req) {
     }
     else if(!strcmp(variable, "stop")) { 
       Serial1.println("S"); // 정지
+    }
+    else if(strchr("FBLR", variable[0]) && strspn(variable + 1, "0123456789,-") == strlen(variable + 1)) {
+      Serial1.println(variable); // 조이스틱: 방향,속도,좌우,앞뒤 (예: F,600,-20,80)
     }
   }
   
@@ -300,6 +315,29 @@ void configWiFi() {
   ESP.restart();
 }
 
+// 쉬는 동안에도 연결을 유지하고, 끊기면 다시 연결함
+void wifiTask(void * parameter) {
+  WiFiUDP alive;
+  bool lost = false;
+  for(;;) {
+    if (WiFi.status() == WL_CONNECTED) {
+      if (lost) { Serial.print("\nReconnected! Server IP: "); Serial.println(WiFi.localIP()); }
+      lost = false;
+      alive.beginPacket(WiFi.gatewayIP(), 9); // 5초마다 작은 신호를 보냄
+      alive.write('.');
+      alive.endPacket();
+      delay(5000);
+    } else {
+      if (!lost) Serial.println("\nWiFi Lost! Reconnecting...");
+      lost = true;
+      WiFi.disconnect();
+      delay(100);
+      WiFi.begin(ssid.c_str(), password.c_str());
+      for (int i = 0; i < 20 && WiFi.status() != WL_CONNECTED; i++) delay(500);
+    }
+  }
+}
+
 void setup() {
   WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, 0); 
   Serial.begin(115200);
@@ -331,7 +369,14 @@ void setup() {
     int retry = 0;
     while (WiFi.status() != WL_CONNECTED) {
       delay(500); Serial.print(".");
-      if(++retry > 30) { Serial.println("\nConnection Timeout!"); configWiFi(); }
+      if(++retry > 30) {
+        // 연결될 때까지 다시 시도
+        Serial.println("\nConnection Timeout! Retrying... (type 'setup' to change WiFi)");
+        retry = 0;
+        WiFi.disconnect();
+        delay(100);
+        WiFi.begin(ssid.c_str(), password.c_str());
+      }
       if(Serial.available()) {
         if(Serial.readStringUntil('\n').substring(0,5).equalsIgnoreCase("setup")) configWiFi();
       }
@@ -359,17 +404,21 @@ void setup() {
   config.pin_sscb_scl = SIOC_GPIO_NUM;
   config.pin_pwdn = PWDN_GPIO_NUM;
   config.pin_reset = RESET_GPIO_NUM;
-  config.xclk_freq_hz = 10000000;
+  config.xclk_freq_hz = 8000000; // 높이면 와이파이를 방해해 영상이 끊김
   config.pixel_format = PIXFORMAT_JPEG;
   
   if(psramFound()){
     config.frame_size = FRAMESIZE_QVGA;
-    config.jpeg_quality = 10;
+    config.jpeg_quality = 15;
     config.fb_count = 2;
+    config.fb_location = CAMERA_FB_IN_PSRAM;
+    config.grab_mode = CAMERA_GRAB_LATEST; // 항상 최신 사진만 보냄
   } else {
     config.frame_size = FRAMESIZE_QVGA;
-    config.jpeg_quality = 12;
+    config.jpeg_quality = 15;
     config.fb_count = 1;
+    config.fb_location = CAMERA_FB_IN_DRAM;
+    config.grab_mode = CAMERA_GRAB_WHEN_EMPTY;
   }
   
   esp_camera_init(&config);
@@ -380,6 +429,7 @@ void setup() {
   s->set_hmirror(s, 1);
 
   startCameraServer();
+  if (wifiMode != 2) xTaskCreate(wifiTask, "wifi Task", 4096, NULL, 1, NULL);
 }
 
 void loop() {
