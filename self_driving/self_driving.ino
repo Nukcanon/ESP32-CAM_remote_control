@@ -14,6 +14,9 @@
 // 렌즈를 가렸는지 판단하는 기준 (0~255). 시리얼 모니터의 밝기와 무늬 값을 보고 바꿈
 #define COVER_BRIGHT 70
 #define COVER_PATTERN 40
+#define COVER_DROP 25        // 직전 사진들보다 이만큼 넘게 갑자기 어두워지면 가림, 갑자기 밝아지면 손을 뗌 (어두운 교실·그림자에서 잘못 멈추지 않게)
+#define COVER_HISTORY 4      // 비교할 직전 사진 수 (1초에 약 12장이라 0.3초쯤)
+#define BOOT_IGNORE_MS 2000  // 켠 뒤 카메라 밝기가 자동으로 맞춰지는 동안은 가림을 보지 않음
 #define START_COVER_MS 1000 // 출발하려면 이 시간(ms)보다 오래 가려야 함 (손이 스쳐도 출발하지 않게)
 
 #define LED_PIN 33 // 보드 뒷면의 빨간 LED (LOW일 때 켜짐)
@@ -22,7 +25,7 @@ ESP32Camera camera;
 SmallCNN cnn;
 
 const char commands[] = {'F', 'R', 'L', 'S'}; // 학습할 때의 순서와 같음
-const char *names[] = {"직진", "오른쪽", "왼쪽", "정지"};
+const char *names[] = {"Forward", "Right", "Left", "Stop"};
 
 bool ready = false;   // 카메라와 모델이 준비됨
 bool driving = false; // 주행 중
@@ -31,6 +34,7 @@ unsigned long coverStart = 0; // 렌즈를 가리기 시작한 시각
 bool startReady = false; // 오래 가려서 손을 떼면 출발함
 bool stopHeld = false;   // 멈춘 뒤에는 손을 떼도 출발하지 않음
 unsigned long startTime = 0; // 출발할 시각
+unsigned long coverFrom = 0; // 이 시각부터 가림을 봄
 
 void setup() {
   WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, 0);
@@ -40,16 +44,17 @@ void setup() {
   digitalWrite(LED_PIN, HIGH);
   WiFi.mode(WIFI_OFF); // 와이파이를 쓰지 않음
 
-  Serial.println("\n\n=============== ESP32 단독 주행 ===============");
+  Serial.println("\n\n=============== ESP32 Self Driving ===============");
   bool cameraOk = camera.begin(FRAMESIZE_QQVGA, PIXFORMAT_GRAYSCALE); // 이어진 내부 메모리 30KB가 필요해 먼저 켬
   bool modelOk = cnn.begin();
   ready = modelOk && cameraOk;
-  if (!modelOk) Serial.println("모델이 없습니다. 스튜디오에서 모델과 함께 업로드하세요.");
-  if (!cameraOk) Serial.println("카메라를 켤 수 없습니다. 카메라 연결을 확인하세요.");
+  if (!modelOk) Serial.println("No model! Upload the firmware with a model from the studio.");
+  if (!cameraOk) Serial.println("Camera init FAILED! Check camera module connection.");
   if (ready) {
-    Serial.println("손으로 렌즈를 1초 넘게 가렸다 떼면 1초 뒤 출발, 달릴 때 가리면 정지합니다.");
-    Serial.println("시리얼 모니터 명령: go (출발), stop (정지)");
+    Serial.println("Cover the lens for 1 s and remove your hand to start. Cover it while driving to stop.");
+    Serial.println("Serial Monitor commands: go (start), stop");
   }
+  coverFrom = millis() + BOOT_IGNORE_MS;
 }
 
 // 카메라 사진(160x120)을 뒤집고 가린 뒤 80x60으로 줄여 모델에 넣음
@@ -92,18 +97,45 @@ bool isCovered(const uint8_t *photo) {
   return bright < COVER_BRIGHT && pattern < COVER_PATTERN;
 }
 
+// 손으로 가렸는지: 어둡고 무늬가 없는 사진이 직전 사진들보다 갑자기 어두워지면 가림,
+// 무늬가 돌아오거나 갑자기 밝아지면(어두운 교실) 손을 뗀 것으로 봄
+int history[COVER_HISTORY]; // 직전 사진들의 밝기
+int historyCount = 0, historyNext = 0;
+bool handOn = false;
+bool handCovered(const uint8_t *photo) {
+  bool dark = isCovered(photo);
+  int brightest = -1, darkest = 256;
+  for (int i = 0; i < historyCount; i++) {
+    brightest = max(brightest, history[i]);
+    darkest = min(darkest, history[i]);
+  }
+  bool was = handOn;
+  if (!dark) handOn = false;
+  else if (!handOn) handOn = brightest >= 0 && brightest - bright > COVER_DROP;
+  else handOn = bright - darkest <= COVER_DROP;
+  if (handOn != was) historyCount = historyNext = 0; // 가리기 전과 뒤의 밝기는 섞지 않음
+  history[historyNext] = bright;
+  historyNext = (historyNext + 1) % COVER_HISTORY;
+  if (historyCount < COVER_HISTORY) historyCount++;
+  return handOn;
+}
+
 void checkCover(const uint8_t *photo) {
-  if (isCovered(photo)) {
+  if (millis() < coverFrom) { // 켠 직후: 밝기와 무늬 값만 잼
+    isCovered(photo);
+    return;
+  }
+  if (handCovered(photo)) {
     if (coverCount++ == 0) coverStart = millis();
     if (coverCount >= 5 && (driving || startTime)) { // 달리는 중에는 바로 멈춤
       driving = false;
       startTime = 0;
       stopHeld = true;
-      Serial.println("정지");
+      Serial.println("STOP");
     }
     if (!stopHeld && !startReady && millis() - coverStart > START_COVER_MS) {
       startReady = true;
-      Serial.println("손을 떼면 출발합니다.");
+      Serial.println("Remove your hand to start.");
     }
   } else {
     if (startReady) startTime = millis() + 1000;
@@ -114,7 +146,7 @@ void checkCover(const uint8_t *photo) {
   if (startTime && millis() > startTime) {
     startTime = 0;
     driving = true;
-    Serial.println("출발");
+    Serial.println("GO");
   }
 }
 
@@ -175,7 +207,7 @@ void loop() {
 
   if (millis() - lastPrint > 500) {
     lastPrint = millis();
-    Serial.printf("%s | %s %.0f%% | 판단 %lu ms | 1초에 %.1f번 | 밝기 %d 무늬 %d\n", driving ? "주행" : "대기", names[best],
+    Serial.printf("%s | %s %.0f%% | %lu ms | %.1f fps | bright %d pattern %d\n", driving ? "DRIVE" : "WAIT", names[best],
                   cnn.result[best] * 100, spent, 1000.0 / (millis() - lastPhoto), bright, pattern);
   }
   lastPhoto = millis();

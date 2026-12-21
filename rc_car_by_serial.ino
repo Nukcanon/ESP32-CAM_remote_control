@@ -27,6 +27,7 @@ int motorBalance = 0;
 
 void setup() {
   Serial.begin(115200);
+  Serial.setTimeout(100); // 시리얼 모니터 명령을 기다리는 동안 모터 명령이 밀리지 않게
   Serial1.begin(9600, SERIAL_8N1, RX_PIN, TX_PIN);
   Serial1.setTimeout(50); // 명령이 중간에 끊겨도 오래 기다리지 않음
 
@@ -159,11 +160,12 @@ void loop() {
     String input = Serial1.readStringUntil('\n'); 
     input.trim(); // 공백 제거
 
-    if (input.length() > 0) {
+    char cmd = input.charAt(0);
+    // 아는 명령(F, B, L, R, S)만 받음. 잡음이나 모르는 글자로는 멈춤 시간이 늘어나지 않음
+    if (cmd == 'F' || cmd == 'B' || cmd == 'L' || cmd == 'R' || cmd == 'S') {
       lastCmdTime = millis();
       
-      char cmd = input.charAt(0); 
-      int targetSpeed = -1;
+      int targetSpeed = -1; // -1: 속도가 없으면 저장된 속도
 
       // 조이스틱 명령: 방향,속도,좌우,앞뒤 (예: F,600,-20,80)
       int xIndex = input.indexOf(',', input.indexOf(',') + 1);
@@ -173,7 +175,7 @@ void loop() {
       int commaIndex = input.indexOf(',');
       if (commaIndex != -1) {
         String speedStr = input.substring(commaIndex + 1);
-        targetSpeed = speedStr.toInt();
+        targetSpeed = max(0L, speedStr.toInt()); // 음수(예: F,-1)는 0(가장 느리게)으로 봄
       }
 
       Serial.print("Net Cmd: "); Serial.print(cmd);

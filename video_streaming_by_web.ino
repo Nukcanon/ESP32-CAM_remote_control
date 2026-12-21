@@ -152,6 +152,8 @@ static esp_err_t stream_handler(httpd_req_t *req) {
   int noDelay = 1;
   setsockopt(httpd_req_to_sockfd(req), IPPROTO_TCP, TCP_NODELAY, &noDelay, sizeof(noDelay));
 
+  if (!esp_camera_sensor_get()) return httpd_resp_send_500(req); // 카메라를 켜지 못함
+
   res = httpd_resp_set_type(req, _STREAM_CONTENT_TYPE);
   if (res != ESP_OK) return res;
   httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
@@ -227,12 +229,12 @@ static esp_err_t setting_handler(httpd_req_t *req) {
   }
 
   int val = atoi(value);
-  sensor_t * s = esp_camera_sensor_get();
+  sensor_t * s = esp_camera_sensor_get(); // 카메라가 없으면 NULL
   
-  if(!strcmp(variable, "vflip")) {
+  if(s && !strcmp(variable, "vflip")) {
     s->set_vflip(s, val);
   }
-  else if(!strcmp(variable, "hmirror")) {
+  else if(s && !strcmp(variable, "hmirror")) {
     s->set_hmirror(s, val);
   }
 
@@ -321,7 +323,7 @@ void wifiTask(void * parameter) {
   bool lost = false;
   for(;;) {
     if (WiFi.status() == WL_CONNECTED) {
-      if (lost) { Serial.print("\nReconnected! Server IP: "); Serial.println(WiFi.localIP()); }
+      if (lost) { Serial.print("\nReconnected! Go to: http://"); Serial.println(WiFi.localIP()); }
       lost = false;
       alive.beginPacket(WiFi.gatewayIP(), 9); // 5초마다 작은 신호를 보냄
       alive.write('.');
@@ -421,12 +423,16 @@ void setup() {
     config.grab_mode = CAMERA_GRAB_WHEN_EMPTY;
   }
   
-  esp_camera_init(&config);
+  if (esp_camera_init(&config) != ESP_OK) {
+    Serial.println("Camera init FAILED! Check camera module connection.");
+  }
   
-  sensor_t * s = esp_camera_sensor_get();
+  sensor_t * s = esp_camera_sensor_get(); // 카메라가 없으면 NULL
   // 웹에서 체크박스로 제어하기 위해 초기 상태는 기본(1)으로 둡니다.
-  s->set_vflip(s, 1);
-  s->set_hmirror(s, 1);
+  if (s) {
+    s->set_vflip(s, 1);
+    s->set_hmirror(s, 1);
+  }
 
   startCameraServer();
   if (wifiMode != 2) xTaskCreate(wifiTask, "wifi Task", 4096, NULL, 1, NULL);
