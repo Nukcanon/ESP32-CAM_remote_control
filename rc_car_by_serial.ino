@@ -19,10 +19,10 @@ extern int accelStep;
 Preferences prefs;
 
 // 속도 및 밸런스 설정 변수
-long speedFwd = 1023;   
-long speedBwd = 1023;   
-long speedLeft = 1023;
-long speedRight = 1023; 
+long speedFwd = 420;   
+long speedBwd = 420;   
+long speedLeft = 420;
+long speedRight = 420; 
 int motorBalance = 0;   
 
 void setup() {
@@ -33,10 +33,10 @@ void setup() {
 
   prefs.begin("car_config", false);
 
-  speedFwd = prefs.getLong("fwd", 1023);
-  speedBwd = prefs.getLong("bwd", 1023);
-  speedLeft = prefs.getLong("left", 1023);
-  speedRight = prefs.getLong("right", 1023);
+  speedFwd = prefs.getLong("fwd", 420);
+  speedBwd = prefs.getLong("bwd", 420);
+  speedLeft = prefs.getLong("left", 420);
+  speedRight = prefs.getLong("right", 420);
   motorBalance = prefs.getInt("bal", 0);
   accelStep = prefs.getInt("acc", 100);
   if (accelStep < 10 || accelStep > 1023) accelStep = 100;
@@ -61,7 +61,7 @@ void setup() {
   Serial.println(" bal10 또는 bal 10 : 밸런스 조절 (-50 ~ 50 %)");
   Serial.println(" acc100 또는 acc 100 : 조이스틱 주행의 가속 정도 (10 ~ 1023, 클수록 빠르게 반응)");
   Serial.println(" show            : 현재 설정값 확인");
-  Serial.println(" reset           : 설정 초기화 (최대 속도, 밸런스 0)");
+  Serial.println(" reset           : 설정 초기화 (속도 420, 밸런스 0)");
   Serial.println("===================================================");
   Serial.printf(" [불러온 설정]\n F:%ld, B:%ld, L:%ld, R:%ld, Bal:%d%%, Acc:%d\n", speedFwd, speedBwd, speedLeft, speedRight, motorBalance, accelStep);
   Serial.println("Motor Ready (Waiting for commands...)");
@@ -85,7 +85,7 @@ void loop() {
       Serial.println("All settings are saved in Flash memory.");
     }
     else if (lowerInput == "reset") {
-       speedFwd = 1023; speedBwd = 1023; speedLeft = 1023; speedRight = 1023; motorBalance = 0; accelStep = 100;
+       speedFwd = 420; speedBwd = 420; speedLeft = 420; speedRight = 420; motorBalance = 0; accelStep = 100;
        prefs.putInt("acc", accelStep);
        prefs.putLong("fwd", speedFwd);
        prefs.putLong("bwd", speedBwd);
