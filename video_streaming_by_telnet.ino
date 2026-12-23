@@ -276,15 +276,36 @@ void motorTask(void * parameter) {
     WiFiClient client = motServer.available();
     if (client) {
       client.setNoDelay(true);
+      String line = "";           // 아직 줄바꿈이 오지 않은 명령
+      unsigned long lastRead = 0;
       while (client.connected() && !motServer.hasClient()) { // 새로 연결한 쪽으로 바꿈
         if(client.available()) {
-          String cmdStr = client.readStringUntil('\n');
-          cmdStr.trim(); // 공백 제거
-
-          if (cmdStr.length() > 0) {
-            Serial1.println(cmdStr);
-            // Serial.println("To Car: " + cmdStr); 
+          // 와이파이가 막혔다 풀리면 밀린 명령이 한꺼번에 옴. 주행 명령은 마지막 것만 보내고, 그 사이 정지(S)가 있었으면 먼저 보냄
+          String lastCmd = "";
+          bool stopSeen = false;
+          unsigned long start = millis();
+          while (client.available() && millis() - start < 200) { // 끊임없이 와도 0.2초마다는 보냄
+            int c = client.read(); // 줄이 덜 와도 기다리지 않게 한 글자씩 읽음
+            if (c < 0) break;
+            lastRead = millis();
+            if (c != '\n') { line += (char)c; continue; }
+            String cmdStr = line;
+            line = "";
+            cmdStr.trim(); // 공백 제거
+            if (cmdStr.length() == 0) continue;
+            if (!cmdStr[0] || !strchr("FBLRS", cmdStr[0])) { Serial1.println(cmdStr); continue; } // 주행 명령이 아니면 그대로 보냄
+            lastCmd = cmdStr;
+            if (cmdStr[0] == 'S') stopSeen = true;
           }
+          if (lastCmd.length() > 0) {
+            if (stopSeen && lastCmd[0] != 'S') Serial1.println("S");
+            Serial1.println(lastCmd);
+            // Serial.println("To Car: " + lastCmd); 
+          }
+        } else if (line.length() > 0 && millis() - lastRead >= 1000) { // 줄바꿈 없이 보낸 명령은 1초 뒤에 보냄
+          line.trim();
+          if (line.length() > 0) Serial1.println(line);
+          line = "";
         } else {
           delay(1);
         }
